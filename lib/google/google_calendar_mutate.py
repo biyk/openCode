@@ -115,6 +115,15 @@ class GoogleCalendarMutateMixin:
         return self._patch(event_id, {"summary": summary},
                            "gcal.set_event_summary")
 
+    def set_event_description(self, event_id: str, description: str) -> bool:
+        """Пишет description события, не трогая время, заголовок и цвет.
+
+        Нужно для маркеров (напр. `fun_sleep` — отдых за сон уже списан).
+        False — запрос не прошёл.
+        """
+        return self._patch(event_id, {"description": description},
+                           "gcal.set_event_description")
+
     def delete_event(self, event_id: str) -> bool:
         """Удаляет событие по id. True — если запрос прошёл."""
         self._ensure_ready()

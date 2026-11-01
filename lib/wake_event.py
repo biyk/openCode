@@ -33,6 +33,7 @@ from lib.google.google_calendar_mutate import DONE_COLOR
 from lib.sleep_event import SLEEP_TITLE_RE
 from lib.taskflow.done_task import mark_task_done
 from lib.taskflow.real_life_sheet import RealLifeSheet
+from lib.taskflow.sleep_rest import settle_after_wake
 from lib.taskflow.wake_fill import fill_calendar
 # uuid задачи «Пробуждение» + перенос из окна сна — в wake_slots.
 from lib.taskflow.wake_slots import (reschedule_sleep_events, WAKE_TASK_UUID)
@@ -187,6 +188,8 @@ def _main(argv: Optional[list[str]] = None) -> int:
               f"запланировано на день: {placed}")
     except Exception as e:  # переплан не должен ронять команду пробуждения
         print(f"[wake] день не перепланирован: {e}")
+    # Сон как отдых: списываем бюджет ПОСЛЕ всех действий утра (цвет 7 сохраняем).
+    settle_after_wake(handler._google, handler.now, ev)
     return 0
 
 

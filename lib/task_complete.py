@@ -29,6 +29,7 @@ from lib.task_start import TaskStartHandler
 from lib.taskflow.cells import as_int
 from lib.taskflow.done_task import mark_task_done
 from lib.taskflow.real_life_sheet import COLS, RealLifeSheet
+from lib.taskflow.sleep_rest import settle_after_complete
 from lib.taskflow.stop_task import stop_task
 
 # Озвучка завершения: похвала + следующая задача (клиент говорит сам, как в
@@ -96,6 +97,8 @@ class TaskCompleteHandler:
         result["branch"] = "⏹" if in_progress else "✅"
         result.setdefault("title", info)
         result["uuid"] = task_uuid
+        if result.get("ok") and not result.get("skipped"):
+            settle_after_complete(self.gcal, self.now)
         return result
 
     def next_task(self, done_uuid: Optional[str] = None) -> Optional[dict]:
