@@ -1,10 +1,8 @@
 """Крон-задача: при входе в окно СОН подчистить сегодняшние задачи.
 
-Каждую минуту (cron/crontab.json). Если сейчас СОН и вход ещё не
-обрабатывался — паузы завершаются как ✅ (mark_task_done), не начатые
-сегодняшние/просроченные переносятся как ⓧ (skip_task). Запущенные не трогаем.
-Идемпотентность: один вход в СОН (start_ms), state в temp/sleep_cleanup_state.json.
-Аудит: logs/sleep_cleanup.log (JSONL).
+Каждую минуту: паузы→✅ (mark_task_done), не начатые сегодня/просроченные→ⓧ
+(skip_task), запущенные не трогаем. Идемпотентность по start_ms сна.
+Аудит: logs/sleep_cleanup.log (JSONL), state: temp/sleep_cleanup_state.json.
 """
 
 import json
@@ -23,6 +21,8 @@ from lib.taskflow.wake_slots import event_datetime, is_sleep_event
 STATE_PATH = Path("temp") / "sleep_cleanup_state.json"
 AUDIT_PATH = Path("logs") / "sleep_cleanup.log"
 PREFIX = "[SleepCleanup]"
+# Сон до этого часа относится к предыдущему дню (после полуночи — тот же ночной сон).
+LOGICAL_DAY_CUTOFF_HOUR = 6
 
 
 def _audit(entry: dict) -> None:
@@ -56,8 +56,8 @@ def _load_state(path: Path) -> dict:
 
 def _save_state(path: Path, handled_sleep_start_ms: int) -> None:
     path.parent.mkdir(exist_ok=True)
-    path.write_text(json.dumps({"handled_sleep_start_ms": int(
-        handled_sleep_start_ms)}, ensure_ascii=False), encoding="utf-8")
+    path.write_text(json.dumps({"handled_sleep_start_ms": int(handled_sleep_start_ms)},
+                               ensure_ascii=False), encoding="utf-8")
 
 
 def _current_sleep_start(events: list[dict], now: datetime) -> Optional[int]:
@@ -72,11 +72,19 @@ def _current_sleep_start(events: list[dict], now: datetime) -> Optional[int]:
     return None
 
 
-def _is_not_started_today(row: dict[str, Any], tomorrow_start_ms: int) -> bool:
-    """Не начата и относится к сегодняшнему/просроченному списку."""
+def _logical_day_cutoff_ms(sleep_start_ms: int, tzinfo) -> int:
+    """Верхняя граница task_date для пропущенных в этот сон задач (логический день сна)."""
+    start = datetime.fromtimestamp(sleep_start_ms / 1000, tz=tzinfo)
+    logical = start if start.hour >= LOGICAL_DAY_CUTOFF_HOUR else start - timedelta(days=1)
+    cutoff = logical.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    return int(cutoff.timestamp() * 1000)
+
+
+def _is_not_started_today(row: dict[str, Any], cutoff_ms: int) -> bool:
+    """Не начата и относится к сегодняшнему/просроченному списку дня сна."""
     if as_int(row.get("start_date")) != 0 or as_int(row.get("task_finish_date")) != 0:
         return False
-    return 0 < as_int(row.get("task_date")) < tomorrow_start_ms
+    return 0 < as_int(row.get("task_date")) < cutoff_ms
 
 
 def _is_paused(row: dict[str, Any]) -> bool:
@@ -100,14 +108,12 @@ def cleanup_on_sleep(now: Optional[datetime] = None, gcal: Any = None,
                "sleep_start_ms": sleep_start_ms,
                "done": [], "skipped_cross": [], "left": [], "errors": []}
     if sleep_start_ms is None:
-        _audit({"action": "check", "in_sleep": False,
-                "reason": "сейчас не окно СОН"})
+        _audit({"action": "check", "in_sleep": False, "reason": "сейчас не окно СОН"})
         return summary
 
     state = _load_state(state_path)
     if int(state.get("handled_sleep_start_ms") or 0) == sleep_start_ms:
-        _audit({"action": "skip", "in_sleep": True,
-                "sleep_start_ms": sleep_start_ms,
+        _audit({"action": "skip", "in_sleep": True, "sleep_start_ms": sleep_start_ms,
                 "reason": "вход в СОН уже обработан"})
         summary["already_handled"] = True
         return summary
@@ -115,9 +121,7 @@ def cleanup_on_sleep(now: Optional[datetime] = None, gcal: Any = None,
     _info(output, f"вход в СОН обнаружен (start_ms={sleep_start_ms}), "
                   "начинаю cleanup")
     _audit({"action": "enter", "sleep_start_ms": sleep_start_ms})
-    tomorrow_start = (now + timedelta(days=1)).replace(
-        hour=0, minute=0, second=0, microsecond=0)
-    tomorrow_start_ms = int(tomorrow_start.timestamp() * 1000)
+    cutoff_ms = _logical_day_cutoff_ms(sleep_start_ms, now.tzinfo)
     rows = api.read_all_tasks()
 
     for row in rows:
@@ -132,10 +136,8 @@ def cleanup_on_sleep(now: Optional[datetime] = None, gcal: Any = None,
                "sleep_start_ms": sleep_start_ms}
         try:
             if as_int(row.get("start_date")) != 0:
-                _audit({"action": "leave_running", **ctx,
-                        "reason": "задача запущена — не трогаем"})
-                summary["left"].append({"uuid": uuid, "title": title,
-                                        "reason": "running"})
+                _audit({"action": "leave_running", **ctx, "reason": "задача запущена — не трогаем"})
+                summary["left"].append({"uuid": uuid, "title": title, "reason": "running"})
             elif _is_paused(row):
                 res = mark_task_done(uuid, api=api, now=now)
                 if res.get("skipped") and res.get("reason") == "уже засчитано сегодня":
@@ -148,12 +150,10 @@ def cleanup_on_sleep(now: Optional[datetime] = None, gcal: Any = None,
                 _audit({"action": "done_paused", **ctx, "result": res})
                 summary["done"].append({"uuid": uuid, "title": title, "result": res})
                 _info(output, f"пауза→✅ «{title}» ({uuid})")
-            elif _is_not_started_today(row, tomorrow_start_ms):
+            elif _is_not_started_today(row, cutoff_ms):
                 res = skip_task(uuid, api=api, now=now)
-                _audit({"action": "skip_not_started_today", **ctx,
-                        "result": res})
-                summary["skipped_cross"].append({"uuid": uuid, "title": title,
-                                                 "result": res})
+                _audit({"action": "skip_not_started_today", **ctx, "result": res})
+                summary["skipped_cross"].append({"uuid": uuid, "title": title, "result": res})
                 _info(output, f"не начата сегодня→ⓧ «{title}» ({uuid})")
             else:
                 _audit({"action": "leave", **ctx,
@@ -175,8 +175,7 @@ def cleanup_on_sleep(now: Optional[datetime] = None, gcal: Any = None,
         _audit({"action": "state_not_saved", "sleep_start_ms": sleep_start_ms,
                 "reason": "были ошибки, повторим на следующей минуте"})
     _audit({"action": "summary", "sleep_start_ms": sleep_start_ms,
-            "done": len(summary["done"]),
-            "skipped_cross": len(summary["skipped_cross"]),
+            "done": len(summary["done"]), "skipped_cross": len(summary["skipped_cross"]),
             "left": len(summary["left"]), "errors": len(summary["errors"])})
     _info(output, f"итог: пауза→✅={len(summary['done'])}, "
                   f"не начаты→ⓧ={len(summary['skipped_cross'])}, "

@@ -7,7 +7,7 @@
 2) `settle_after_complete` — закрытие любой задачи (✅/⏹, lib/task_complete):
    если предыдущий сон ещё не «обработан», закрываем его здесь.
 
-Ставка — 1 минута = 1 hero_money (как у дыр отдыха), без потолка. Идемпотентность
+Ставка — 1 минута = 0.5 hero_money, без потолка. Идемпотентность
 держат ДВА признака в самом событии «СОН»: маркер `fun_sleep` в description
 (основной) и `colorId=SLEEP_REST_COLOR` (жёлтый, «обработано»). Маркер пишется
 ДО списания: сбой его записи не даст двойного списания при повторе.
@@ -31,6 +31,8 @@ from lib.taskflow.wake_slots import event_datetime, is_sleep_event
 SLEEP_REST_COLOR = "5"
 # Маркер в description события «СОН»: отдых за него уже списан (основной guard).
 SLEEP_REST_MARKER = "fun_sleep"
+# Ставка списания: hero_money за минуту сна.
+SLEEP_REST_RATE = 0.5
 LOOKBACK = timedelta(hours=24)
 AUDIT_PATH = Path("logs") / "fun_holes.log"   # тот же JSONL-аудит, что у дыр
 Span = tuple[datetime, datetime]
@@ -104,10 +106,11 @@ def settle_sleep(gcal: Any, sheet: Any, now: datetime,
     minutes = int(round((end - start).total_seconds() / 60.0))
     if minutes <= 0:
         return False
+    gold_spent = int(round(minutes * SLEEP_REST_RATE))
     reward = sheet.find_reward(FUN_REWARD_TITLE)
     base = {"action": "sleep", "sleep_start": start.isoformat(),
             "sleep_end": end.isoformat(), "minutes": minutes,
-            "gold_spent": minutes, "event_id": sleep_ev.get("id"),
+            "gold_spent": gold_spent, "event_id": sleep_ev.get("id"),
             "reward_title": FUN_REWARD_TITLE}
     if reward is None:
         _audit({**base, "ok": False, "error": "награды нет в real_life_rewards"})
@@ -120,7 +123,7 @@ def settle_sleep(gcal: Any, sheet: Any, now: datetime,
     if paint:
         gcal.set_event_color(sleep_ev["id"], SLEEP_REST_COLOR)
     try:
-        claim_id = sheet.spend(reward, minutes, now)
+        claim_id = sheet.spend(reward, gold_spent, now)
     except Exception as error:               # деньги не списаны — маркер уже стоит
         _audit({**base, "claim_item_id": None, "ok": False,
                 "error": f"списание: {error}"})

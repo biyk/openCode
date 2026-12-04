@@ -170,3 +170,28 @@ def test_paused_already_done_today_clears_pause(monkeypatch, tmp_path):
     assert api.writes[0][1][14] == 0
     assert api.writes[0][1][6] == 0
     assert res["done"][0]["result"]["pause_cleared"] is True
+
+
+def test_post_midnight_sleep_does_not_skip_next_day_tasks(monkeypatch, tmp_path):
+    """Сон после полуночи (тот же ночной сон) не должен сносить задачи нового дня."""
+    monkeypatch.setattr(sleep_cleanup, "AUDIT_PATH", tmp_path / "audit.log")
+    monkeypatch.setattr(sleep_cleanup, "mark_task_done", lambda *a, **k: {"ok": True})
+    skipped = []
+    monkeypatch.setattr(sleep_cleanup, "skip_task",
+                        lambda uuid, **k: skipped.append(uuid) or {"ok": True, "uuid": uuid})
+    tz = timezone(timedelta(hours=4))
+    now = datetime(2026, 12, 2, 0, 49, tzinfo=tz)
+    sleep_start = datetime(2026, 12, 2, 0, 48, 22, tzinfo=tz)
+    sleep = {"id": "s2", "summary": "СОН", "start": sleep_start.isoformat(),
+             "end": (sleep_start + timedelta(hours=7)).isoformat()}
+
+    def ms(d, h=0, m=0, s=0):
+        return int(datetime(2026, 12, d, h, m, s, tzinfo=tz).timestamp() * 1000)
+    api = FakeApi([row("prev", "Вчерашняя", task_date=ms(1, 0, 0, 1)),
+                   row("today", "Утренняя зарядка", task_date=ms(2, 0, 0, 1)),
+                   row("morning", "Пробуждение", task_date=ms(2, 10, 38, 5))])
+    res = sleep_cleanup.cleanup_on_sleep(now=now, gcal=FakeGcal([sleep]), api=api,
+                                         state_path=tmp_path / "state.json")
+    assert res["ok"] is True
+    assert skipped == ["prev"]
+    assert {"today", "morning"} <= {x["uuid"] for x in res["left"]}

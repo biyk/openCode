@@ -62,7 +62,11 @@ def start_monitor(matcher: Any, output: Any,
     if watchdog is not None:
         watchdog.start()
     if config.get("auto_open", True):
-        open_board(output, config.get("board_port"))
+        # Браузер/CDP может зависнуть — не блокируем запуск main-цикла.
+        import threading
+        threading.Thread(target=open_board,
+                         args=(output, config.get("board_port")),
+                         daemon=True, name="monitor-open-board").start()
     output.print_info(
         "[Monitor] Heartbeat пишется; панель «Сервисы» — вкладка доски знаний")
     return Monitor(writer, watchdog)

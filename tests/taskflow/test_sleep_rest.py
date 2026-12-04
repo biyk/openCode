@@ -1,6 +1,6 @@
 """Тесты списания отдыха за сон (lib/taskflow/sleep_rest).
 
-Сон = отдых: 1 минута = 1 hero_money. Идемпотентность держат маркер `fun_sleep`
+Сон = отдых: 1 минута = 0.5 hero_money. Идемпотентность держат маркер `fun_sleep`
 в description и жёлтая заливка (colorId=5); идущий сон и уже списанный не
 трогаем.
 """
@@ -68,7 +68,7 @@ def test_settles_completed_sleep_by_duration():
     google = FakeGoogle([sleep_ev(start, end)])
     sheet = FakeSheet()
     assert sleep_rest.settle_sleep(google, sheet, NOW) is True
-    assert sheet.spent == [480]                      # 8 ч = 480 минут
+    assert sheet.spent == [240]                      # 8 ч = 480 мин * 0.5
     assert google.colors["s1"] == sleep_rest.SLEEP_REST_COLOR
     assert sleep_rest.SLEEP_REST_MARKER in google.descriptions["s1"]
 
@@ -106,7 +106,7 @@ def test_paint_false_keeps_color_but_writes_marker():
     assert sleep_rest.settle_sleep(google, sheet, NOW, ev=ev, paint=False)
     assert google.colors == {}                       # цвет 7 не трогаем
     assert sleep_rest.SLEEP_REST_MARKER in google.descriptions["s1"]
-    assert sheet.spent == [480]
+    assert sheet.spent == [240]
 
 
 def test_no_reward_means_no_charge_and_no_marker():
@@ -124,7 +124,7 @@ def test_marker_written_before_spend_prevents_double_charge():
     assert sleep_rest.settle_sleep(google, sheet, NOW, paint=False)
     # Повтор (маркер уже записан) — без второго списания.
     assert sleep_rest.settle_sleep(google, sheet, NOW) is False
-    assert sheet.spent == [480]
+    assert sheet.spent == [240]
 
 
 def test_settle_after_wake_never_raises():
