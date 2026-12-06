@@ -125,6 +125,27 @@ def test_already_moved_tomorrow_is_skipped():
     assert api.rows_written == []
 
 
+def test_tomorrow_task_with_time_is_moved_to_bucket():
+    """Интервальный повтор даёт 02:28 той же завтрашней даты — это хвост ночи."""
+    late = int(datetime(2026, 9, 27, 2, 28, 49, tzinfo=TZ).timestamp() * 1000)
+    api = FakeApi(row=task_row(task_date=str(late)),
+                  event={"id": "ev9", "description": UUID})
+    res = do(api)
+    assert res.get("skipped") is not True
+    assert res["event_deleted"] is True
+    assert api._gcal.deleted == ["ev9"]
+    assert column(api, "task_date") == TOMORROW_MS
+
+
+def test_future_task_is_not_pulled_back_to_tomorrow():
+    """Послезавтра и дальше — не трогаем: ⓧ не тянет будущее назад."""
+    future = int(datetime(2026, 9, 28, 12, 0, tzinfo=TZ).timestamp() * 1000)
+    api = FakeApi(row=task_row(task_date=str(future)))
+    res = do(api)
+    assert res.get("skipped") is True
+    assert api.rows_written == []
+
+
 def test_delete_failure_returns_error_and_no_write():
     api = FakeApi(event={"id": "ev1", "description": UUID}, delete_ok=False)
     res = do(api)

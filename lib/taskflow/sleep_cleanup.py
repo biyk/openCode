@@ -1,7 +1,9 @@
 """Крон-задача: при входе в окно СОН подчистить сегодняшние задачи.
 
 Каждую минуту: паузы→✅ (mark_task_done), не начатые сегодня/просроченные→ⓧ
-(skip_task), запущенные не трогаем. Идемпотентность по start_ms сна.
+(skip_task), запущенные не трогаем. Что считается «сегодня» и как границы
+ночи считаются по локальному календарю — `lib/taskflow/sleep_window.py`.
+Идемпотентность по start_ms сна.
 Аудит: logs/sleep_cleanup.log (JSONL), state: temp/sleep_cleanup_state.json.
 """
 
@@ -15,14 +17,13 @@ from lib.core.output import stamp_stdio
 from lib.taskflow.cells import as_int
 from lib.taskflow.done_task import mark_task_done
 from lib.taskflow.real_life_sheet import COLS, RealLifeSheet
-from lib.taskflow.skip_task import skip_task
-from lib.taskflow.wake_slots import event_datetime, is_sleep_event
+from lib.taskflow.skip_task import skip_task, tomorrow_bucket_ms
+from lib.taskflow.sleep_window import (belongs_to_sleep, current_sleep,
+                                       logical_day_cutoff_ms, night_window)
 
 STATE_PATH = Path("temp") / "sleep_cleanup_state.json"
 AUDIT_PATH = Path("logs") / "sleep_cleanup.log"
 PREFIX = "[SleepCleanup]"
-# Сон до этого часа относится к предыдущему дню (после полуночи — тот же ночной сон).
-LOGICAL_DAY_CUTOFF_HOUR = 6
 
 
 def _audit(entry: dict) -> None:
@@ -60,33 +61,6 @@ def _save_state(path: Path, handled_sleep_start_ms: int) -> None:
                                ensure_ascii=False), encoding="utf-8")
 
 
-def _current_sleep_start(events: list[dict], now: datetime) -> Optional[int]:
-    """Start-ms текущего активного СОН, или None если сейчас не сон."""
-    for ev in events or []:
-        if not is_sleep_event(ev.get("summary")):
-            continue
-        start = event_datetime(ev.get("start"))
-        end = event_datetime(ev.get("end"))
-        if start and start <= now and (end is None or now < end):
-            return int(start.timestamp() * 1000)
-    return None
-
-
-def _logical_day_cutoff_ms(sleep_start_ms: int, tzinfo) -> int:
-    """Верхняя граница task_date для пропущенных в этот сон задач (логический день сна)."""
-    start = datetime.fromtimestamp(sleep_start_ms / 1000, tz=tzinfo)
-    logical = start if start.hour >= LOGICAL_DAY_CUTOFF_HOUR else start - timedelta(days=1)
-    cutoff = logical.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
-    return int(cutoff.timestamp() * 1000)
-
-
-def _is_not_started_today(row: dict[str, Any], cutoff_ms: int) -> bool:
-    """Не начата и относится к сегодняшнему/просроченному списку дня сна."""
-    if as_int(row.get("start_date")) != 0 or as_int(row.get("task_finish_date")) != 0:
-        return False
-    return 0 < as_int(row.get("task_date")) < cutoff_ms
-
-
 def _is_paused(row: dict[str, Any]) -> bool:
     return as_int(row.get("start_date")) == 0 and as_int(row.get("task_finish_date")) != 0
 
@@ -103,7 +77,8 @@ def cleanup_on_sleep(now: Optional[datetime] = None, gcal: Any = None,
     api = api or RealLifeSheet(gcal)
     day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     events = gcal.list_events_between(day_start, day_start + timedelta(days=1))
-    sleep_start_ms = _current_sleep_start(events, now)
+    sleep = current_sleep(events, now)
+    sleep_start_ms = sleep["start_ms"] if sleep else None
     summary = {"ok": True, "in_sleep": sleep_start_ms is not None,
                "sleep_start_ms": sleep_start_ms,
                "done": [], "skipped_cross": [], "left": [], "errors": []}
@@ -120,8 +95,12 @@ def cleanup_on_sleep(now: Optional[datetime] = None, gcal: Any = None,
 
     _info(output, f"вход в СОН обнаружен (start_ms={sleep_start_ms}), "
                   "начинаю cleanup")
-    _audit({"action": "enter", "sleep_start_ms": sleep_start_ms})
-    cutoff_ms = _logical_day_cutoff_ms(sleep_start_ms, now.tzinfo)
+    cutoff_ms = logical_day_cutoff_ms(sleep_start_ms, now.tzinfo)
+    night_end = night_window(sleep_start_ms, sleep.get("end_ms"), now.tzinfo)
+    bucket_ms = tomorrow_bucket_ms(now)
+    _audit({"action": "enter", "sleep_start_ms": sleep_start_ms,
+            "cutoff_ms": cutoff_ms,
+            "night_end_ms": night_end[1] if night_end else None})
     rows = api.read_all_tasks()
 
     for row in rows:
@@ -150,14 +129,14 @@ def cleanup_on_sleep(now: Optional[datetime] = None, gcal: Any = None,
                 _audit({"action": "done_paused", **ctx, "result": res})
                 summary["done"].append({"uuid": uuid, "title": title, "result": res})
                 _info(output, f"пауза→✅ «{title}» ({uuid})")
-            elif _is_not_started_today(row, cutoff_ms):
+            elif belongs_to_sleep(row, cutoff_ms, night_end, bucket_ms, now):
                 res = skip_task(uuid, api=api, now=now)
                 _audit({"action": "skip_not_started_today", **ctx, "result": res})
                 summary["skipped_cross"].append({"uuid": uuid, "title": title, "result": res})
                 _info(output, f"не начата сегодня→ⓧ «{title}» ({uuid})")
             else:
                 _audit({"action": "leave", **ctx,
-                        "reason": "не пауза и не сегодняшняя/просроченная"})
+                        "reason": "не пауза, не сегодняшняя/просроченная и не текущая ночь"})
                 summary["left"].append({"uuid": uuid, "title": title,
                                         "reason": "not_today_or_other"})
         except Exception as error:

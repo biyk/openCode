@@ -20,12 +20,35 @@ from lib.taskflow.cells import as_float, as_int
 from lib.taskflow.done_calc import average_discipline, money_reward
 from lib.taskflow.real_life_sheet import COLS, RealLifeSheet
 
+# Сутки в мс — граница «завтра/послезавтра» для проверки повторного ⓧ.
+MS_PER_DAY = 86_400_000
+
 
 def _tomorrow_local_ms(now: datetime) -> int:
     """Завтра 00:00:01 локально в мс — новый task_date для ⓧ (delete.md §5.4)."""
     day = (now + timedelta(days=1)).date()
     dt = datetime.combine(day, dtime(0, 0, 1), tzinfo=now.tzinfo)
     return int(dt.timestamp() * 1000)
+
+
+def tomorrow_bucket_ms(now: Optional[datetime] = None) -> int:
+    """task_date «завтрашней корзины» ⓧ — единственное значение, что пишет skip_task.
+
+    Нужен вызывающим, чтобы отличить задачу, уже перенесённую на завтра, от
+    задачи, которая просто стоит в ночном окне (интервальный повтор).
+    """
+    return _tomorrow_local_ms(now or datetime.now().astimezone())
+
+
+def _already_tomorrow(task_date: int, bucket_ms: int) -> bool:
+    """Переносить нечего: задача уже в корзине «завтра» или стоит ещё дальше.
+
+    Сравнение не «>=», а по границам суток: интервальный повтор
+    (repeat_mode 5/6, done.md §10) пишет точное время (02:28) ТОЙ ЖЕ завтрашней
+    даты. Это не «уже перенесена», а хвост уходящей ночи — его ещё надо
+    закрыть (снять событие дня и поставить в корзину).
+    """
+    return task_date == bucket_ms or task_date >= bucket_ms + MS_PER_DAY
 
 
 def _skip_row(row: list[Any], task_date: int, repeat_index: float,
@@ -63,7 +86,7 @@ def skip_task(task_uuid: str, api: Optional[Any] = None,
 
     tomorrow_ms = _tomorrow_local_ms(now)
     current_date = as_int(row[COLS["task_date"]])
-    if current_date >= tomorrow_ms and as_int(row[COLS["start_date"]]) == 0:
+    if as_int(row[COLS["start_date"]]) == 0 and _already_tomorrow(current_date, tomorrow_ms):
         return {"ok": True, "skipped": True, "title": title,
                 "reason": "уже перенесена на завтра"}
 
