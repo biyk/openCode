@@ -23,6 +23,7 @@ from google_auth_oauthlib.flow import InstalledAppFlow
 
 from lib.core import timing
 from lib.core.errors import swallowed
+from lib.google.gcal_insert_mixin import GoogleCalendarInsertMixin
 from lib.google.google_calendar_events import GoogleCalendarEventsMixin, GoogleOAuthError
 
 SCOPES = [
@@ -32,7 +33,7 @@ SCOPES = [
 ]
 
 
-class GoogleCalendar(GoogleCalendarEventsMixin):
+class GoogleCalendar(GoogleCalendarEventsMixin, GoogleCalendarInsertMixin):
     """Обёртка над Calendar API.
 
     Лениво инициализирует сервис при первом обращении; если token.json

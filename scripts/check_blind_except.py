@@ -2,8 +2,9 @@
 """Стоп-кран для новых «слепых» except (TODO про скрытие ошибок).
 
 `except Exception`/`except BaseException`/`except:` считается слепым, если
-в теле блока нет следа обработки: print, логгера, raise, swallowed() или
-явной метки `# blind-ok`. Проверка сравнивает число слепых блоков в
+в теле блока нет следа обработки: print, логгера, raise, swallowed(), defer()
+(его ветки всегда зовут swallowed — lib/google/gcal_defer) или явной метки
+`# blind-ok`. Проверка сравнивает число слепых блоков в
 подготовленных (staged) .py-файлах с их версией в HEAD: рост числа — ошибка.
 Старые нарушения поэтому легальны (baseline), а новые — нет.
 
@@ -26,7 +27,7 @@ BLIND_RE = re.compile(
 )
 # След обработки внутри тела блока.
 EVIDENCE_RE = re.compile(
-    r"print|_log|log_|logger|logging|raise|swallowed\(|blind-ok|print_"
+    r"print|_log|log_|logger|logging|raise|swallowed\(|blind-ok|print_|defer\("
 )
 
 

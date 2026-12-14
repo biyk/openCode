@@ -1,10 +1,10 @@
 """Мутации событий Google Calendar (миксин): перенос начала/конца, удаление."""
 
-from datetime import datetime, timedelta
-from typing import Optional
+from datetime import datetime
 
 from lib.core import timing
 from lib.core.errors import swallowed
+from lib.google.gcal_defer import defer
 
 # Цвет «галочки» выполнения того же JS-приложения (done.md §0).
 DONE_COLOR = "7"
@@ -12,41 +12,6 @@ DONE_COLOR = "7"
 
 class GoogleCalendarMutateMixin:
     """Миксин GoogleCalendar: изменение существующих событий."""
-
-    def put_done_event(self, summary: str, description: str, minutes: int,
-                       end: datetime, event_id: Optional[str] = None) -> str:
-        """Создаёт/обновляет событие-«галочку» (colorId=7) длительностью minutes.
-
-        Интервал — [end − minutes, end]: выполнение засчитывается по плану
-        и оканчивается в момент нажатия (done.md §7). Без event_id вставляет
-        новое событие, с event_id — обновляет существующее (так JS-клиент
-        превращает запланированное событие задачи в галочку). Пустая строка
-        — запрос не прошёл.
-        """
-        self._ensure_ready()
-        if end.tzinfo is None:
-            end = end.astimezone()
-        start = end - timedelta(minutes=max(1, int(minutes)))
-        body = {
-            "summary": summary,
-            "description": description,
-            "colorId": DONE_COLOR,
-            "start": {"dateTime": start.isoformat()},
-            "end": {"dateTime": end.isoformat()},
-        }
-        try:
-            events = self._calendar_service.events()
-            if event_id:
-                ev = timing.execute(events.update(
-                    calendarId=self._calendar_id, eventId=event_id,
-                    body=body), "gcal events.update")
-            else:
-                ev = timing.execute(events.insert(
-                    calendarId=self._calendar_id,
-                    body=body), "gcal events.insert")
-        except Exception as e:
-            return swallowed("gcal.put_done_event", e, "")
-        return str(ev.get("id", ""))
 
     def _update_bound(self, event_id: str, field: str, value: datetime,
                       strict: bool) -> bool:
@@ -94,7 +59,7 @@ class GoogleCalendarMutateMixin:
                 calendarId=self._calendar_id, eventId=event_id,
                 body=body), "gcal patch")
         except Exception as e:
-            return swallowed(ctx, e, False)
+            return defer(ctx, e, "patch", body, False, event_id=event_id)
         return True
 
     def set_event_color(self, event_id: str, color_id: str) -> bool:
@@ -132,7 +97,8 @@ class GoogleCalendarMutateMixin:
                 calendarId=self._calendar_id, eventId=event_id), "gcal delete")
             return True
         except Exception as e:
-            return swallowed("gcal.delete_event", e, False)
+            return defer("gcal.delete_event", e, "delete",
+                         {"eventId": event_id}, False, event_id=event_id)
 
     def move_event(self, event_id: str, new_start: datetime,
                    new_end: datetime) -> bool:
@@ -157,34 +123,6 @@ class GoogleCalendarMutateMixin:
                 calendarId=self._calendar_id, eventId=event_id,
                 body=body), "gcal move_event")
         except Exception as e:
-            return swallowed("gcal.move_event.patch", e, False)
+            return defer("gcal.move_event.patch", e, "patch", body, False,
+                         event_id=event_id)
         return True
-
-    def create_task_event(self, summary: str, description: str,
-                          start: datetime, end: datetime,
-                          color_id: Optional[str] = None) -> str:
-        """Вставляет запланированное событие задачи (автоплан, БЕЗ colorId).
-
-        colorId не ставится намеренно (calendar.md §8): иначе UI сочтёт
-        событие выполненным. Развлечениям цвет нужен — он приходит в
-        color_id. Пустая строка — запрос не прошёл.
-        """
-        self._ensure_ready()
-        if start.tzinfo is None:
-            start = start.astimezone()
-        if end.tzinfo is None:
-            end = end.astimezone()
-        body = {
-            "summary": summary,
-            "description": description,
-            "start": {"dateTime": start.isoformat()},
-            "end": {"dateTime": end.isoformat()},
-        }
-        if color_id:
-            body["colorId"] = str(color_id)
-        try:
-            ev = timing.execute(self._calendar_service.events().insert(
-                calendarId=self._calendar_id, body=body), "gcal insert")
-        except Exception as e:
-            return swallowed("gcal.create_task_event", e, "")
-        return str(ev.get("id", ""))

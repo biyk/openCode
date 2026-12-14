@@ -87,6 +87,10 @@ voice
 │   │   └── diagnose_supervisor.py  # Супервизор диагностики: вотчдог WORKING.MD и повторы.
 │   ├── google/  # Google API: события и мутации календаря, задачи, лист списка покупок.
 │   │   ├── __init__.py  # Инициализация пакета google — Google API: события и мутации календаря, задачи, лист списка покупок.
+│   │   ├── gcal_defer.py  # Откладывание мутаций при сетевом сбое: is_network_error (timeout/connection/5xx/429, не auth), defer пишет в outbox и возвращает client_id для insert или default
+│   │   ├── gcal_insert_mixin.py  # Вставка событий календаря с client id: put_done_event/create_task_event при сетевой ошибке уходят в outbox вместо потери; id в теле запроса делает повтор идемпотентным
+│   │   ├── gcal_outbox.py  # Журнал отложенных мутаций календаря: JSONL temp/gcal_outbox.jsonl с монотонным seq (FIFO), client_id против дублей insert, межпроцессная блокировка; append/pending/drop/bump/count
+│   │   ├── gcal_replay.py  # Проигрывание отложенных мутаций строго по seq: стоп при первом сетевом/авторизационном сбое без перестановки записей; 404/409/410 = уже применено; CLI python -m lib.google.gcal_replay
 │   │   ├── google_calendar_events.py  # Миксин календаря: создание и чтение событий.
 │   │   ├── google_calendar_mutate.py  # Миксин мутаций календаря: перенос только даты начала/завершения события, удаление по id, событие-«галочка» выполнения colorId=7, точечные патчи colorId/summary через _patch
 │   │   ├── google_tasks.py  # Это файл‑модуль, реализующий обёртку над Google Tasks API с OAuth‑авторизацией и предоставляющий методы для создания, получения и завершения задач.
@@ -239,7 +243,7 @@ voice
 │   ├── __init__.py  # Это инициализирующий файл пакета скриптов репозитория, который позволяет импортировать и использовать скрипты для генерации документации и повышения версий.
 │   ├── announce_done.py  # Озвучивает вслух завершение разработки (текст из lib/core/tuning.py::TASK_DONE_TEXT), вызывается из hook post-commit
 │   ├── bump_version.py  # Это скрипт, который повышает номер версии проекта (в файле VERSION и переменной __version__ в lib/__init__.py) согласно указанному типу (patch, minor, major) и выводит результат.
-│   ├── check_blind_except.py  # Проверка pre-commit: новые except Exception обязаны логировать (print/лог/raise/swallowed/# blind-ok), сверка staged с HEAD.
+│   ├── check_blind_except.py  # Проверка pre-commit: новые except Exception обязаны логировать (print/лог/raise/swallowed/defer/# blind-ok), сверка staged с HEAD.
 │   ├── check_lengths.py  # Проверяет, что файлы исходников (py, ps1, bat, cmd, sh) не превышают лимит строк в 200
 │   ├── check_ps1_bom.py  # PS 5.1 BOM-гейт: каждый .ps1 с нелатинскими байтами обязан иметь UTF-8 BOM (EF BB BF), иначе PowerShell читает как cp1251 и парсер падает на кириллице (баг будильника: wake_video_and_volume.ps1 без BOM возвращал rc=1); тело после BOM обязано декодироваться как UTF-8; CLI python scripts/check_ps1_bom.py [--root PATH] [--git]
 │   ├── check_tooltips.py  # Проверяет наличие описания у файлов и папок проекта в .structure.json
@@ -338,6 +342,10 @@ voice
 │   │   └── test_diagnose_supervise.py  # Тесты диагностики: супервизор и прогон тестов.
 │   ├── google/  # Автотесты Google API: календарь, задачи и список покупок, в том числе живые.
 │   │   ├── test_calendar_live.py  # Живые тесты Google Calendar (VOICE_LIVE_GOOGLE=1): create -> get(id) -> verify -> delete для плана и для реальной команды calendar-reminder.
+│   │   ├── test_gcal_defer.py  # Тесты откладывания: сеть (timeout/OSError/5xx/429) против auth/4xx, insert возвращает client_id, delete с event_id в очереди
+│   │   ├── test_gcal_insert_defer.py  # Тесты вставок: put_done_event/create_task_event при timeout возвращают client_id и пишутся в outbox; id передаётся в теле запроса
+│   │   ├── test_gcal_outbox.py  # Тесты outbox: монотонный seq и порядок, стабильный client_id, drop одной записи, bump попыток без перестановки, устойчивость к битым строкам
+│   │   ├── test_gcal_replay.py  # Тесты проигрывания: FIFO по seq, стоп при сетевом сбое с сохранением порядка и attempts, 409/404 как успех, стоп при auth-ошибке, пустая очередь
 │   │   ├── test_google_calendar.py  # Тесты календаря: OAuth-авторизация.
 │   │   ├── test_google_calendar_crud.py  # Юнит-тесты Google Calendar CRUD по id: чтение по id, all-day, отсутствие/отмена, удаление, патч только colorId и только summary (переименование развлечений).
 │   │   ├── test_google_calendar_done_event.py  # Юнит-тесты события-галочки colorId=7: insert с длительностью по плану, update по event_id, минута минимум, сбой API

@@ -23,6 +23,13 @@ def test_except_with_swallowed_passes() -> None:
     assert cbe.find_blind_excepts(src) == []
 
 
+def test_except_with_defer_passes() -> None:
+    """defer() — откладывание мутации: каждая его ветка зовёт swallowed."""
+    src = ("try:\n    f()\nexcept Exception as e:\n"
+           "    return defer('gcal.patch', e, 'patch', body, False)\n")
+    assert cbe.find_blind_excepts(src) == []
+
+
 def test_blind_ok_marker_passes() -> None:
     src = "try:\n    f()\nexcept Exception:  # blind-ok: проба статуса\n    pass\n"
     assert cbe.find_blind_excepts(src) == []
