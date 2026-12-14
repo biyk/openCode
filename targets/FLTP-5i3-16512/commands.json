@@ -382,6 +382,9 @@
         "min_gap_min": 1,
         "lookback_days": 7
     },
+    "sleep_rest": {
+        "rate": 0.25
+    },
     "record_gate": {
         "enabled": true,
         "allowed_device": "soundcore H30i",

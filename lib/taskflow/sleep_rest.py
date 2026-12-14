@@ -1,16 +1,22 @@
-# TOOLTIP: Сон как отдых: списывает hero_money за длительность «СНА» и красит его жёлтым
+# TOOLTIP: Сон как отдых: списывает hero_money за «СОН» по динамической ставке
 """Сон считается отдыхом и расходует общий бюджет hero_money.
+
+Ставка — динамическая: секция `sleep_rest.rate` в файле настроек устройства
+(`lib.taskflow.sleep_rate`), читается на каждом списании. При пробуждении
+после списания остаток hero_money пересчитывает её (плюс — +10%, минус — −10%)
+и пишет обратно в файл — без перезапуска приложения.
 
 Два триггера (§4.4):
 1) `settle_after_wake` — конец `wakefix`, уже после фиксации конца сна,
-   засчёта «Пробуждения» и переплана дня;
+   засчёта «Пробуждения» и переплана дня; здесь же пересчёт ставки;
 2) `settle_after_complete` — закрытие любой задачи (✅/⏹, lib/task_complete):
-   если предыдущий сон ещё не «обработан», закрываем его здесь.
+   если предыдущий сон ещё не «обработан», закрываем его здесь (ставку не
+   трогаем — пересчёт только по факту «я проснулся»).
 
-Ставка — 1 минута = 0.5 hero_money, без потолка. Идемпотентность
-держат ДВА признака в самом событии «СОН»: маркер `fun_sleep` в description
-(основной) и `colorId=SLEEP_REST_COLOR` (жёлтый, «обработано»). Маркер пишется
-ДО списания: сбой его записи не даст двойного списания при повторе.
+Идемпотентность держат ДВА признака в самом событии «СОН»: маркер `fun_sleep`
+в description (основной) и `colorId=SLEEP_REST_COLOR` (жёлтый, «обработано»).
+Маркер пишется ДО списания: сбой его записи не даст двойного списания при
+повторе.
 
 Цвет 7 (DONE_COLOR) остаётся маркером «сегодня уже встали» для `wakefix`;
 жёлтый его не подменяет, поэтому закрытие задачи утром не «съедает» реальное
@@ -25,14 +31,13 @@ from typing import Any, Optional
 from lib.core.errors import swallowed
 from lib.core.tuning import FUN_REWARD_TITLE
 from lib.taskflow.rewards_sheet import RewardsSheet
+from lib.taskflow.sleep_rate import adjust_rate, current_rate
 from lib.taskflow.wake_slots import event_datetime, is_sleep_event
 
 # colorId 5 — жёлтый («Banana») в Google Calendar: «сон обработан как отдых».
 SLEEP_REST_COLOR = "5"
 # Маркер в description события «СОН»: отдых за него уже списан (основной guard).
 SLEEP_REST_MARKER = "fun_sleep"
-# Ставка списания: hero_money за минуту сна.
-SLEEP_REST_RATE = 0.5
 LOOKBACK = timedelta(hours=24)
 AUDIT_PATH = Path("logs") / "fun_holes.log"   # тот же JSONL-аудит, что у дыр
 Span = tuple[datetime, datetime]
@@ -85,12 +90,14 @@ def find_last_sleep(events: list[dict],
 
 
 def settle_sleep(gcal: Any, sheet: Any, now: datetime,
-                 ev: Optional[dict] = None, paint: bool = True) -> bool:
+                 ev: Optional[dict] = None, paint: bool = True,
+                 adjust: bool = False) -> bool:
     """Списывает отдых за завершившийся сон; True — если списание прошло.
 
     `ev` — конкретное событие «СОН» (ветка пробуждения), иначе берём последний
     завершившийся за `LOOKBACK`. `paint=False` — не перекрашивать (пробуждение
     оставляет цвет 7 как маркер подъёма); жёлтый ставит ветка закрытия задачи.
+    `adjust=True` (только пробуждение) — пересчитать ставку по остатку денег.
     """
     if ev is None:
         events = gcal.list_events_between(now - LOOKBACK, now)
@@ -106,10 +113,11 @@ def settle_sleep(gcal: Any, sheet: Any, now: datetime,
     minutes = int(round((end - start).total_seconds() / 60.0))
     if minutes <= 0:
         return False
-    gold_spent = int(round(minutes * SLEEP_REST_RATE))
+    rate = current_rate()
+    gold_spent = int(round(minutes * rate))
     reward = sheet.find_reward(FUN_REWARD_TITLE)
     base = {"action": "sleep", "sleep_start": start.isoformat(),
-            "sleep_end": end.isoformat(), "minutes": minutes,
+            "sleep_end": end.isoformat(), "minutes": minutes, "rate": rate,
             "gold_spent": gold_spent, "event_id": sleep_ev.get("id"),
             "reward_title": FUN_REWARD_TITLE}
     if reward is None:
@@ -128,15 +136,28 @@ def settle_sleep(gcal: Any, sheet: Any, now: datetime,
         _audit({**base, "claim_item_id": None, "ok": False,
                 "error": f"списание: {error}"})
         return swallowed("sleep_rest.spend", error, False)
+    if adjust:
+        _retune(base, sheet, rate)
     _audit({**base, "claim_item_id": str(claim_id), "ok": True})
     return True
 
 
+def _retune(base: dict, sheet: Any, rate: float) -> None:
+    """Пересчёт ставки по остатку после списания; сбой — ставка как была."""
+    try:
+        balance = sheet.hero_money()
+    except Exception as error:               # баланс не прочитан — не трогаем
+        swallowed("sleep_rest.balance", error)
+        return
+    base["balance"] = balance
+    base["rate_after"] = adjust_rate(balance, rate)
+
+
 def settle_after_wake(google: Any, now: datetime, ev: dict) -> bool:
-    """Триггер 1: пробуждение — списать отдых за закрытый сон. Не бросает."""
+    """Триггер 1: пробуждение — списать отдых и пересчитать ставку. Не бросает."""
     try:
         return settle_sleep(google, RewardsSheet(google), now, ev=ev,
-                            paint=False)
+                            paint=False, adjust=True)
     except Exception as error:               # отдых — не цена команды утра
         return swallowed("sleep_rest.wake", error, False)
 

@@ -16,8 +16,9 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from lib.core import timing
-from lib.taskflow.real_life_sheet import RealLifeSheet
 from lib.taskflow.cells import as_float
+from lib.taskflow.real_life_sheet import (HERO_MONEY_CODE, SHEET_HERO,
+                                          RealLifeSheet)
 
 SHEET_REWARDS = "real_life_rewards"
 SHEET_HISTORY = "rewards_history"
@@ -58,6 +59,13 @@ class RewardsSheet(RealLifeSheet):
                               claim_ms / MS_PER_DAY + HERO_EPOCH_DAYS]]}),
             "sheets append claim")
         return item_id
+
+    def hero_money(self) -> Optional[float]:
+        """Текущий hero_money; None — строки-баланса в листе нет."""
+        for row in self._get(f"{SHEET_HERO}!A1:B")[1:]:
+            if row and str(row[0]).strip() == HERO_MONEY_CODE:
+                return as_float(row[1] if len(row) > 1 else 0)
+        return None
 
     def spend(self, reward: dict[str, Any], amount: int,
               now: datetime) -> str:

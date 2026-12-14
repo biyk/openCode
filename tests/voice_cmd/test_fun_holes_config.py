@@ -52,6 +52,12 @@ class TestFunHolesAccessor:
             "enabled": True, "interval_min": 10,
         }
 
+    def test_sleep_rest_section_passthrough(self, tmp_path):
+        """Секция sleep_rest (динамическая ставка сна) читаема матчером."""
+        matcher = _matcher(tmp_path, {"sleep_rest": {"rate": 0.275}})
+        assert matcher.get_sleep_rest_config() == {"rate": 0.275}
+        assert _matcher(tmp_path, {"commands": {}}).get_sleep_rest_config() == {}
+
 
 def _device_config():
     """Живой commands.json текущего устройства; None, если файла нет."""

@@ -96,6 +96,15 @@ class CommandConfigMixin:
         """
         return self._data.get("fun_holes", {})
 
+    def get_sleep_rest_config(self) -> dict:
+        """Возвращает секцию `sleep_rest` (динамическая ставка за сон).
+
+        Ключ `rate` — hero_money за минуту сна; читается/пересчитывается
+        `lib.taskflow.sleep_rate` прямо из файла, поэтому правка подхватывается
+        живым процессом по mtime (перезапуск не нужен).
+        """
+        return self._data.get("sleep_rest", {})
+
     def get_flavor_config(self) -> dict:
         """Возвращает секцию `flavor` (оживление ответа креативной фразой).
 
